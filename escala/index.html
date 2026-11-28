@@ -682,6 +682,13 @@ table.pr-gr tr.cob td.nm{font-family:'Archivo',sans-serif;font-size:5.6pt;font-w
   body>#impressao{display:block !important;position:static !important;}
   *{-webkit-print-color-adjust:exact !important;print-color-adjust:exact !important;}
 }
+/* painel do PDF pronto (celular) */
+#pdfPronto{position:fixed;left:12px;right:12px;bottom:calc(84px + env(safe-area-inset-bottom,0px));z-index:320;
+  background:var(--surface);border:1px solid var(--line-2);border-radius:14px;padding:14px 16px;
+  box-shadow:0 10px 30px rgba(36,26,33,.22);display:flex;flex-direction:column;gap:6px;max-width:520px;margin:0 auto;}
+#pdfPronto span{font-size:.78rem;color:var(--muted,#6B5B66);word-break:break-word;}
+#pdfPronto div{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px;}
+#pdfPronto .bt{text-decoration:none;text-align:center;}
 /* nomes do Sólides */
 .lin.vend .vinc .saiu{color:#9B2C2C;font-weight:600;margin-left:4px;}
 .ln span .nova,td.nm .nova{font-style:normal;font-size:.56rem;font-weight:600;letter-spacing:.5px;text-transform:uppercase;
@@ -1280,8 +1287,22 @@ function daEscala(l,m){
   // começar não está mais na loja: sai da escala sozinha, mesmo que a
   // escala tenha sido copiada com os dias dela
   const foi=n=>ultimoDiaEsc(l,m,n)===0;
-  const dentro=cad.filter(v=>tem(v.nome) && !foi(v.nome));
   const validado=(STATUS[l+'|'+m]||{}).situacao==='VALIDADA';
+  // Mês aberto: linha gravada com apelido ("DENIS") que é a mesma pessoa
+  // do Sólides de alguém do cadastro ("Denis Tadeu Ferreira") e essa
+  // pessoa está vazia no mês → os dias passam para o nome do cadastro.
+  // Sem isso aparecem duas linhas e a gravação repete o apelido.
+  if(!validado && pessDe(l).length){
+    const noCad0={}; cad.forEach(v=>{ noCad0[norm(v.nome)]=1; });
+    Object.keys(e).forEach(n=>{
+      if(noCad0[norm(n)] || !tem(n)) return;
+      const p=pessoaDaVendedora(l,{nome:n}); if(!p) return;
+      const alvo=cad.filter(v=>{ const q=pessoaDaVendedora(l,v); return q && chaveNm(q.nome)===chaveNm(p.nome); });
+      if(alvo.length!==1 || tem(alvo[0].nome)) return;
+      e[alvo[0].nome]=e[n]; delete e[n];
+    });
+  }
+  const dentro=cad.filter(v=>tem(v.nome) && !foi(v.nome));
   // Mês validado é retrato: vale quem está nele, inativada ou não, para
   // que inativar alguém hoje não mexa no que já foi fechado e pago.
   // Mês aberto (rascunho, enviada, versão nova) segue o cadastro: quem
@@ -1938,6 +1959,78 @@ function gerarPDF(){
   const antes=document.title;
   document.title='Escala '+loja+' '+mes;      // vira o nome do arquivo
   setTimeout(()=>{ window.print(); document.title=antes; },80);
+}
+
+// ─── PDF no celular ─────────────────────────────────────────────
+// No celular (principalmente com o site instalado na tela inicial) o
+// window.print() não abre nada. Lá o PDF é montado aqui mesmo: a folha
+// vira imagem (html2canvas) e entra numa página A4 (jsPDF). Depois a
+// gerente toca em "Compartilhar / salvar" — o compartilhar precisa de
+// um toque dela, por isso o arquivo fica pronto num painel.
+const LIB_H2C='https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js';
+const LIB_PDF='https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
+function ehCelular(){
+  const ua=navigator.userAgent||'';
+  return /Android|iPhone|iPad|iPod/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints>1) ||
+         (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
+}
+function carregarJS(src){
+  return new Promise((ok,erro)=>{
+    if(document.querySelector('script[data-lib="'+src+'"]')) return ok();
+    const s=document.createElement('script'); s.src=src; s.async=true; s.dataset.lib=src;
+    s.onload=()=>ok(); s.onerror=()=>{ s.remove(); erro(new Error('sem internet para montar o PDF')); };
+    document.head.appendChild(s);
+  });
+}
+async function gerarPDFArquivo(){
+  const bt=$('#btPDF'), txt=bt?bt.textContent:'';
+  if(bt){ bt.disabled=true; bt.textContent='Gerando PDF…'; }
+  const box=$('#impressao'), fo=$('#folha');
+  try{
+    await carregarJS(LIB_H2C); await carregarJS(LIB_PDF);
+    fo.innerHTML=htmlImpressao();
+    box.classList.add('medindo');
+    Object.assign(box.style,{height:'auto',overflow:'visible',left:'0',top:'0'});
+    const alvoW=194*MM, alvoH=281*MM;
+    let W=alvoW;
+    for(let i=0;i<10;i++){
+      fo.style.width=W+'px'; fo.style.transform='none';
+      if(fo.scrollHeight*(alvoW/W)<=alvoH) break;
+      W=W*1.10; if(W>alvoW*3.2) break;
+    }
+    if(document.fonts && document.fonts.ready) await document.fonts.ready;
+    const cv=await html2canvas(fo,{scale:2,backgroundColor:'#ffffff',logging:false,scrollX:0,scrollY:0,
+                                   windowWidth:Math.ceil(W)+40});
+    const pdf=new window.jspdf.jsPDF({unit:'mm',format:'a4',orientation:'portrait'});
+    let w=194, h=cv.height*w/cv.width;
+    if(h>281){ w=w*281/h; h=281; }
+    pdf.addImage(cv.toDataURL('image/jpeg',0.92),'JPEG',8,8,w,h);
+    const nome=('Escala '+(rotLoja?rotLoja(loja):loja)+' '+mes).replace(/[\\/:*?"<>|]/g,'-')+'.pdf';
+    pdfPronto(pdf.output('blob'),nome);
+  }catch(e){
+    toast('Não consegui gerar o PDF — '+(e&&e.message?e.message:e));
+  }finally{
+    box.classList.remove('medindo'); box.removeAttribute('style');
+    fo.style.width=''; fo.style.transform='';
+    if(bt){ bt.disabled=false; bt.textContent=txt||'Gerar PDF'; }
+  }
+}
+function pdfPronto(blob,nome){
+  const url=URL.createObjectURL(blob);
+  let pn=$('#pdfPronto');
+  if(!pn){ pn=document.createElement('div'); pn.id='pdfPronto'; document.body.appendChild(pn); }
+  const arq=(typeof File==='function')?new File([blob],nome,{type:'application/pdf'}):null;
+  const podeComp=!!(arq && navigator.canShare && navigator.canShare({files:[arq]}));
+  pn.innerHTML='<b>PDF pronto</b><span>'+esc(nome)+'</span>'+
+    '<div>'+(podeComp?'<button class="bt" id="pdfComp">Compartilhar / salvar</button>':'')+
+    '<a class="bt'+(podeComp?' bt-ghost':'')+'" id="pdfAbrir" href="'+url+'" download="'+esc(nome)+'" target="_blank" rel="noopener">'+
+      (podeComp?'Abrir':'Baixar PDF')+'</a>'+
+    '<button class="bt bt-ghost" id="pdfFechar">Fechar</button></div>';
+  pn.hidden=false;
+  const fechar=()=>{ pn.hidden=true; setTimeout(()=>URL.revokeObjectURL(url),60000); };
+  $('#pdfFechar').onclick=fechar;
+  const bc=$('#pdfComp');
+  if(bc) bc.onclick=async()=>{ try{ await navigator.share({files:[arq],title:nome}); fechar(); }catch(e){ if(e&&e.name!=='AbortError') toast('Não deu para compartilhar — use Abrir'); } };
 }
 
 // A situação do mês já está escrita no cartão de cima, então aqui só
@@ -2763,7 +2856,7 @@ function renderSit(){
   $('#sitBox').innerHTML=h;
 
   const bp=$('#btPDF');
-  if(bp) bp.onclick=()=>gerarPDF();
+  if(bp) bp.onclick=()=>(ehCelular()?gerarPDFArquivo():gerarPDF());
   const bx=$('#btXLS');
   if(bx) bx.onclick=()=>gerarExcel();
 
